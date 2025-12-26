@@ -1,38 +1,42 @@
 from fastapi import Query, APIRouter, Body
 from src.schemas.hotels import Hotel, HotelPatch
 from src.api.dependencies import PaginationDep
+from src.models.hotels import HotelsOrm
+from src.database import async_session_maker
+from sqlalchemy import insert, select,func
 
 router = APIRouter(prefix="/hotels", tags=["Отели"])
 
-hotels = [
-    {"id": 1, "title": "Сочи", "name": "sochi"},
-    {"id": 2, "title": "Дубай", "name": "dubai"},
-    {"id": 3, "title": "Мальдивы", "name": "maldivi"},
-    {"id": 4, "title": "Геленджик", "name": "gelendzhik"},
-    {"id": 5, "title": "Москва", "name": "moscow"},
-    {"id": 6, "title": "Казань", "name": "kazan"},
-    {"id": 7, "title": "Санкт-Петербург", "name": "spb"},
-]
 
 # GET hotels
 @router.get("")
-def get_hotels( 
+async def get_hotels( 
                pagination: PaginationDep,
-               id: int | None = Query(None, description="ID отлея"), 
+               location: str | None = Query(None, description="Локация"), 
                title: str | None = Query(None, description="Названия отеля"),
                ):
-    hotels_ = []
-    for hotel in hotels:
-        if id and hotel["id"] != id:
-            continue
-        if title and hotel["title"] != title:
-            continue
-        
-        hotels_.append(hotel)
-        
-    if pagination.page and pagination.per_page:
-        return hotels_[pagination.per_page * (pagination.page-1):][:pagination.per_page]
-    return hotels_
+      per_page = pagination.per_page or 5
+      async with async_session_maker() as session:
+          query = select(HotelsOrm)
+          if location:
+              query = query.filter(func.lower(HotelsOrm.location).contains(location.strip().lower()))
+          if title:
+              query = query.filter(func.lower(HotelsOrm.title).contains(title.strip().lower()))
+          query = (
+                query
+                .limit(per_page)
+                .offset(per_page * (pagination.page - 1)) 
+          )
+              
+          
+          result = await session.execute(query) 
+          
+          hotels = result.scalars().all()
+        #   print(type(hotels), hotels)
+          return hotels
+           
+    # if pagination.page and pagination.per_page:
+    #     return hotels_[pagination.per_page * (pagination.page-1):][:pagination.per_page]
         
             
 
@@ -40,22 +44,21 @@ def get_hotels(
 
 # Post hotels
 @router.post("")
-def create_hotels(hotel_data: Hotel = Body(openapi_examples={
+async def create_hotels(hotel_data: Hotel = Body(openapi_examples={
     "1": {"summary": "Сочи", "value": {
         "title": "Отель Сочи 5 звезд у моря",
-        "name": "sochi_umorya",
+        "location": "ул. Моря,3",
     }},
     "2": {"summary": "Дубай", "value": {
         "title": "Отель Дубай у фонтана",
-        "name": "dubai_fauntain",
+        "location": "ул. Шейха, 2",
     }},
 })):
-    global hotels
-    hotels.append({
-        "id": hotels[-1]["id"] + 1,
-        "title": hotel_data.title,
-        "name": hotel_data.name,
-    })
+    async with async_session_maker() as session:
+        add_hotel_stmt = insert(HotelsOrm).values(**hotel_data.model_dump())
+        # print(add_hotel_stmt.compile(engine, compile_kwargs={"literal_binds": True}))
+        await session.execute(add_hotel_stmt)
+        await session.commit()
     
     return {"success": "New hotel was added"}
     
